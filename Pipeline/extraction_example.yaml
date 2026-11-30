@@ -1,0 +1,132 @@
+# How an extraction run is configured.  All of it.
+#
+#   python scripts/extract_dp2_patches.py --config extraction.yaml
+#
+# The extraction script has no defaults of its own: everything it does is here,
+# so a run is reproducible from a file you can read, diff and check in.  A key
+# this file does not recognise is an error rather than a silently ignored line --
+# a cut that looks applied and is not is the worst of the three outcomes.
+
+out: pipeline/data/rubin_output/shards/
+# out: /home/william1224/notebooks/tutorials/Thesis/make-rubin-host-prior/data/hosts
+
+# Where to look.  radius_deg: null is the whole DP2 footprint, which is what you
+# want for a selective size cut: big galaxies are rare per square degree, so the
+# way to get more of them is more sky.
+sky:
+  ra: 306.56
+  dec: -18.67
+  radius_deg: 1
+
+# Where the host list comes from: one ADQL query against dp2.Object, which is
+# what a query service is for -- the footprint is ~10^9 rows and the survivors
+# ~10^4.  Needs network and a token with read:tap; the cache means once.
+catalogue:
+  cache: data/host_catalogue_test_3.parquet
+  limit_hosts: 20      # TOP N on the query; null for no limit
+  tap_url: null          # found from the RSP discovery document
+
+# What each cutout is.  native_size is deliberately larger than the training
+# crop: that slack is what the loader translates within, and since extraction
+# centres every stamp on its host, it is the only source of decentring.  At
+# native 512 and a 384 crop the host moves within +-64 native px, 12.8", which
+# is most of the way to the frame edge.
+stamps:
+  # bands: [g, r, i, z]
+  bands: [r]
+  native_size: 512
+  patches_per_shard: 1024
+
+# How much to do.  n_stamps counts accepted cutouts, not hosts: a host yields at
+# most one per band and the gate rejects a share of those, so 200 hosts is of
+# order 1000 stamps.  The walk continues until it has them or the catalogue runs
+# out, and the check happens between hosts, so it can overshoot by up to one
+# host's worth of bands.
+run:
+  n_stamps: 3
+  seed: 0
+  prefix: patch_
+
+# Which catalogue rows may become hosts.  These are compiled into the ADQL and
+# applied by the service; only the boolean flags and the dedupe run locally.
+#
+# max_mag is the cut that decides visibility.  Surface brightness decides
+# whether a *fit* is real, but it is a poor proxy for "I can see it": a tight
+# max_mu_e selects concentrated light, which is the opposite of what a prior
+# over galaxy structure wants.  So max_mu_e stays loose, as a bound on fits that
+# ran away around an invisible envelope.
+#
+# Extent is min_reff_arcsec and nothing else: the half-light major axis of the
+# multiband Sersic fit, in arcsec, before PSF convolution.  One measurement of
+# size, one cut on it.
+hosts:
+  band: r
+  max_mag: 18.0          # faint limit
+  min_mag: 10.0          # nominal; the saturated-core flag is the real one
+  min_reff_arcsec: 2.0
+  max_reff_arcsec: 50.0
+  max_mu_e: 22.0         # mag/arcsec^2; sky is about 27
+  max_sersic_index: 5.5
+  max_blendedness: null
+  reject_saturated_centre: true
+  reject_interpolated_centre: false
+  dedupe_radius_arcsec: 0.5
+
+# Which stamps survive, given the pixels.  Tolerances are fractions of the
+# stamp, and of its central region where the transient goes.
+#
+# NO_DATA is deliberately not a zero-tolerance plane: it is measured from the
+# inf-variance fraction instead, and having both meant the stricter always won
+# and max_no_data never did anything.  The tolerance is 0, which rejects the
+# same stamps a plane would -- but keeping it a *number* is what lets a later
+# run loosen it, and what lets the loader's patch.max_no_data re-cut a set that
+# was collected under a different one.
+#
+# Why zero.  DP2 writes no sentinel at a no-data pixel: measured over 1093
+# flagged stamps, not one is exactly 0.0 or non-finite, and the values there
+# are ordinary negatives between -5 and -18 sigma that overlap the real sky's
+# own tail.  So nothing downstream can find them in the image, and nothing can
+# inpaint them.  Rejecting at the gate is the only exact cut; on a 32,785-stamp
+# set it costs 3.3%.
+#
+# The depth thresholds are set for shallow, ragged coverage.  Early DP2 outside
+# the deep fields runs one visit per cell, where a single-visit difference
+# between neighbouring cells is a ratio of 2 or 3.
+patches:
+  zero_tolerance_planes: [DETECTION_EDGE]
+  max_plane_fraction:
+    SATURATED: 0.01
+    COSMIC_RAY: 0.01
+    INTERPOLATED: 0.01
+  max_inner_plane_fraction:
+    SATURATED: 0.001
+    COSMIC_RAY: 0.01
+    INTERPOLATED: 0.001
+  inner_fraction: 0.34
+  max_no_data: 0.0
+  max_inner_no_data: 0.0
+  max_cell_depth_ratio: 3.5
+  max_variance_step: null
+  min_visits: null
+
+  # Two questions the catalogue cannot answer, asked of the pixels instead.
+  #
+  # min_centre_sigma: is a host actually there?  The magnitude and surface
+  # brightness cuts are statements about what the pipeline measured, so a Sersic
+  # fit that found nothing passes all of them and arrives as empty sky.  This is
+  # the median of the central 16 px, in units of the sky noise.
+  #
+  # max_peaks: is it a galaxy, or a hundred stars?  Both are bright and both
+  # fill the DETECTED plane, so no mask fraction separates them; the count of
+  # distinct sources does.  A host is one peak plus a few companions.
+  min_centre_sigma: 2.0
+  max_peaks: 200
+
+
+
+
+
+
+#notes
+#changed n_stamp=1, band =r, limit_hosts=20, cache= new test parquet, da/dec/radius _deg
+
